@@ -43,9 +43,9 @@ DIFF_BASE_X = 0.0825   # = base_x del diff en robot_core.xacro
 #    tardaba ~25 s frente a ~16 s en diff/skid.
 DIFF_CRITICS = ', "PathAngleCritic", "PreferForwardCritic"'
 
-# shim: True envuelve el MPPI en el RotationShimController.
+# shim: True envuelve el MPPI en el RotationShimController (diff y skid).
 # shim_ang: desvío ruta-rumbo (rad) a partir del cual el shim gira en el sitio al
-#   empezar; 3.2 (> pi) en el omni = nunca, solo hace el giro final.
+#   empezar (solo se usa si shim es True).
 # Límites de cada robot: v = (vx, vy, wz) en m/s y rad/s, a = (ax, ay, az) en
 # m/s² y rad/s². Se usan IGUALES en el velocity_smoother y en el MPPI, para que
 # el controlador no planifique movimientos que luego el smoother recorta.
@@ -55,15 +55,22 @@ DIFF_CRITICS = ', "PathAngleCritic", "PreferForwardCritic"'
 # v = (0.5, 0/0.5, 1.9), a = (0.5, 0/0.5, 2.5).
 ROBOTS = {
     "diff": dict(amcl="nav2_amcl::DifferentialMotionModel", mppi="DiffDrive", min_y="0.5",
-                 v=(0.3, 0.0, 1.0), a=(0.5, 0.0, 2.5), critics=DIFF_CRITICS, shim=True, shim_ang=0.785,
+                 v=(0.3, 0.0, 1.0), a=(0.5, 0.0, 2.5), critics=DIFF_CRITICS, shim=True, shim_ang=0.785, controlador="graceful",
+                 # Graceful: con 0.25 rad/s mínimo en el sitio el diff (rueda loca, ~0.3 s
+                 # de retardo) se pasaba 4-8° y oscilaba en el giro final (real, 04-12-2026)
+                 ajustes_graceful="v_angular_min_in_place=0.12",
                  huella=_huella(DIFF_BASE_X)),
     # El skid se trata como diferencial (el derrape lo absorbe B_SKID en el firmware)
     "skid": dict(amcl="nav2_amcl::DifferentialMotionModel", mppi="DiffDrive", min_y="0.5",
-                 v=(0.3, 0.0, 1.0), a=(0.5, 0.0, 2.5), critics=DIFF_CRITICS, shim=True, shim_ang=0.785,
+                 v=(0.3, 0.0, 1.0), a=(0.5, 0.0, 2.5), critics=DIFF_CRITICS, shim=True, shim_ang=0.785, controlador="graceful",
                  huella=_huella()),
     "omni": dict(amcl="nav2_amcl::OmniMotionModel", mppi="Omni", min_y="0.001",
                  v=(0.3, 0.3, 1.0), a=(0.5, 0.5, 2.5),
-                 critics=', "TwirlingCritic"', shim=True, shim_ang=3.2,
+                 critics=', "TwirlingCritic"',
+                 # Sin RotationShim (01-12-2026): en el real, el shim gira a velocidad
+                 # fija y para de golpe al entrar en la tolerancia; el robot se pasaba
+                 # 5-9°. El omni corrige la orientación con el MPPI mientras se desplaza.
+                 shim=False, shim_ang=3.2, controlador="mppi",
                  # Ajuste en sim (26-11-2026, 3 repeticiones): con 5/5 la vuelta
                  # tardaba 34 s; con PathFollow 20 + Goal 15, 8 s y recta 7.8 s
                  ajustes="PathFollowCritic.cost_weight=20,GoalCritic.cost_weight=15",
@@ -71,6 +78,13 @@ ROBOTS = {
 }
 
 GOAL_CHECKERS = ("general", "precise")
+CONTROLADORES = ("mppi", "graceful")
+
+# Diff y skid con Graceful (01-12-2026): con el MPPI, en el real el skid se pasaba
+# del objetivo (3-11 cm), hacía eses y, con un error lateral de pocos cm, se atascaba
+# con órdenes por debajo de la zona muerta de los motores; el shim, para encarar un
+# objetivo que había quedado detrás, daba medias vueltas. Graceful es determinista,
+# frena hasta v_linear_min y hace los giros inicial y final.
 
 
 def _num(x):
@@ -128,8 +142,17 @@ def _aplicar_ajustes(texto, ajustes):
                      allow_unicode=True, width=1000)
 
 
+def _bt_dir():
+    """Carpeta de los árboles de comportamiento de nav2_bt_navigator."""
+    try:
+        from ament_index_python.packages import get_package_share_directory
+        return os.path.join(get_package_share_directory("nav2_bt_navigator"), "behavior_trees")
+    except Exception:  # fuera de ROS (p. ej. para generar el YAML a mano)
+        return "/opt/ros/jazzy/share/nav2_bt_navigator/behavior_trees"
+
+
 def generar(robot, fase, ns="robot1", mapa="", plantilla=None, goal_checker="general",
-            xy_tol=0.03, yaw_tol=0.05, ajustes=""):
+            xy_tol=0.03, yaw_tol=0.05, ajustes="", controlador=None):
     """Devuelve el texto YAML de Nav2 para ese robot y esa fase.
 
     goal_checker: 'general' (0.35 m / 0.5 rad) o 'precise' (xy_tol m / yaw_tol
@@ -141,6 +164,25 @@ def generar(robot, fase, ns="robot1", mapa="", plantilla=None, goal_checker="gen
     if goal_checker not in GOAL_CHECKERS:
         raise ValueError(f"goal_checker '{goal_checker}' no válido: {GOAL_CHECKERS}")
     (vx, vy, wz), (ax, ay, az) = r["v"], r["a"]
+    ctrl = controlador or r["controlador"]
+    if ctrl not in CONTROLADORES:
+        raise ValueError(f"controlador '{ctrl}' no válido: {CONTROLADORES}")
+    if ctrl == "graceful" and robot == "omni":
+        raise ValueError("Graceful es para robots diferenciales: el omni usa el MPPI")
+    if ctrl == "graceful":
+        plugin = "nav2_graceful_controller::GracefulController"
+    elif r["shim"]:
+        plugin = "nav2_rotation_shim_controller::RotationShimController"
+    else:
+        plugin = "nav2_mppi_controller::MPPIController"
+    # Graceful: el árbol por defecto replanifica cada segundo y cada nueva ruta llama
+    # a setPlan, que borra el "objetivo alcanzado" (goal_reached_) y vuelve a armar el
+    # giro inicial. Con AMCL la pose salta 3-9 cm al girar en el sitio, sale de la
+    # tolerancia y el robot gira hasta 180° para encarar un punto a pocos cm (skid
+    # real, 02-12-2026). Con este árbol solo se replanifica si la ruta deja de ser
+    # válida o cambia el objetivo. No tiene recuperaciones (spin, backup, wait).
+    bt = ("navigate_w_replanning_only_if_path_becomes_invalid.xml" if ctrl == "graceful"
+          else "navigate_to_pose_w_replanning_and_recovery.xml")
     ns = ns.strip("/")
     con_mapa = fase == "amcl"
     if con_mapa and not mapa:
@@ -176,8 +218,9 @@ def generar(robot, fase, ns="robot1", mapa="", plantilla=None, goal_checker="gen
         # muestreo frente a una corrección pequeña): el giro final (y en diff/skid
         # también el inicial) lo hace el RotationShimController.
         "__SHIM_ANG__": _num(r["shim_ang"]),
-        "__FOLLOWPATH_PLUGIN__": ("nav2_rotation_shim_controller::RotationShimController"
-                                  if r["shim"] else "nav2_mppi_controller::MPPIController"),
+        "__FOLLOWPATH_PLUGIN__": plugin,
+        "__GLOBAL_RES__": "0.05" if con_mapa else "0.02",
+        "__NAV_TO_POSE_BT__": os.path.join(_bt_dir(), bt),
         "__FOOTPRINT__": r["huella"],
         "__ODOM_TOPIC__": f"/{ns}/odom_wheels" if fase == "odom" else f"/{ns}/odom",
         "__GLOBAL_FRAME__": "map" if con_mapa else f"{ns}/odom",
@@ -195,11 +238,12 @@ def generar(robot, fase, ns="robot1", mapa="", plantilla=None, goal_checker="gen
         raise ValueError(f"Quedan marcadores sin rellenar: {restos}")
     # Primero los pesos propios del robot (ROBOTS) y después los del launch,
     # que pueden sobrescribirlos para probar otros valores
-    todos = ",".join(p for p in (r.get("ajustes", ""), ajustes) if p)
+    propios = r.get("ajustes", "") if ctrl == "mppi" else r.get("ajustes_graceful", "")
+    todos = ",".join(p for p in (propios, ajustes) if p)
     if todos:
         texto = _aplicar_ajustes(texto, todos)
     return (f"# Generado con uvot_nav2_params.py {robot} {fase} --ns {ns}"
-            f" --goal-checker {goal_checker} --xy-tol {xy_tol} --yaw-tol {yaw_tol}"
+            f" --controlador {ctrl} --goal-checker {goal_checker} --xy-tol {xy_tol} --yaw-tol {yaw_tol}"
             f" --ajustes '{todos}'\n" + texto)
 
 
@@ -218,12 +262,14 @@ def main():
                     help="tolerancia de orientación del precise_goal_checker (rad)")
     ap.add_argument("--ajustes", default="",
                     help="sobrescribe FollowPath: 'TwirlingCritic.twirling_cost_weight=40,vx_std=0.3'")
+    ap.add_argument("--controlador", default=None, choices=CONTROLADORES,
+                    help="por defecto el de ROBOTS: graceful en diff/skid, mppi en omni")
     ap.add_argument("--plantilla", default=None)
     ap.add_argument("--salida", default=None)
     a = ap.parse_args()
     try:
         texto = generar(a.robot, a.fase, a.ns, a.mapa, a.plantilla, a.goal_checker,
-                        a.xy_tol, a.yaw_tol, a.ajustes)
+                        a.xy_tol, a.yaw_tol, a.ajustes, a.controlador)
     except ValueError as e:
         sys.exit(str(e))
     salida = a.salida or f"nav2_params_{a.robot}_{a.fase}_{a.goal_checker}.yaml"

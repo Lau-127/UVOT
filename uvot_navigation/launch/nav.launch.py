@@ -45,9 +45,10 @@ def _lanzar(context, *args, **kwargs):
     yaw_tol = float(LaunchConfiguration('yaw_tol').perform(context))
 
     ajustes = LaunchConfiguration('ajustes').perform(context)
+    controlador = LaunchConfiguration('controller').perform(context) or None
 
     texto = generar(robot, fase, ns, mapa, goal_checker=gc, xy_tol=xy_tol, yaw_tol=yaw_tol,
-                    ajustes=ajustes)
+                    ajustes=ajustes, controlador=controlador)
     if ajustes:
         print(f'[nav.launch] ajustes de FollowPath: {ajustes}')
     # Los nodos quedan como /<ns>/<nodo>: las claves del YAML tienen que ir
@@ -126,6 +127,9 @@ def generate_launch_description():
                               description='Tolerancia xy del goal checker precise (m)'),
         DeclareLaunchArgument('yaw_tol', default_value='0.05',
                               description='Tolerancia de orientación del goal checker precise (rad)'),
+        DeclareLaunchArgument('controller', default_value='',
+                              description="'' = el de cada robot (graceful en diff/skid, "
+                                          "mppi en omni) | mppi | graceful"),
         DeclareLaunchArgument('ajustes', default_value='',
                               description="Sobrescribe parámetros de FollowPath, p. ej. "
                                           "'TwirlingCritic.twirling_cost_weight=40,vx_std=0.3'"),

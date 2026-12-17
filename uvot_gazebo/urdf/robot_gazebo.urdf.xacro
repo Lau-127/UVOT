@@ -145,13 +145,13 @@
     <sensor name="lidar" type="gpu_lidar">
       <always_on>true</always_on>
       <visualize>false</visualize>
-      <update_rate>10</update_rate>
+      <update_rate>5</update_rate>
       <topic>/$(arg robot_ns)/scan</topic>
       <gz_frame_id>$(arg robot_ns)/base_scan</gz_frame_id>
       <lidar>
         <scan>
           <horizontal>
-            <samples>3200</samples>
+            <samples>6400</samples>
             <resolution>1</resolution>
             <min_angle>${-pi}</min_angle>
             <max_angle>${pi}</max_angle>

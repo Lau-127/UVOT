@@ -58,15 +58,18 @@ bt_navigator:
     default_server_timeout: 200    # ms; con 20 el primer objetivo fallaba (compute_path_to_pose sin confirmar a tiempo)
     wait_for_service_timeout: 1000
     action_server_result_timeout: 900.0
+    # Árbol de navigate_to_pose (ruta completa, la pone el generador): con Graceful,
+    # navigate_w_replanning_only_if_path_becomes_invalid.xml (cada replanificación
+    # llama a setPlan, que borra el "objetivo alcanzado" del Graceful); con MPPI, el de
+    # por defecto (navigate_to_pose_w_replanning_and_recovery.xml)
+    default_nav_to_pose_bt_xml: "__NAV_TO_POSE_BT__"
     navigators: ["navigate_to_pose", "navigate_through_poses"]
     navigate_to_pose:
       plugin: "nav2_bt_navigator::NavigateToPoseNavigator"
     navigate_through_poses:
       plugin: "nav2_bt_navigator::NavigateThroughPosesNavigator"
-    # 'default_nav_through_poses_bt_xml' and 'default_nav_to_pose_bt_xml' are use defaults:
-    # nav2_bt_navigator/navigate_to_pose_w_replanning_and_recovery.xml
+    # 'default_nav_through_poses_bt_xml' usa el de por defecto:
     # nav2_bt_navigator/navigate_through_poses_w_replanning_and_recovery.xml
-    # They can be set here or via a RewrittenYaml remap from a parent launch file to Nav2.
 
     # plugin_lib_names is used to add custom BT plugins to the executor (vector of strings).
     # Built-in plugins are added automatically
@@ -90,9 +93,13 @@ controller_server:
     use_realtime_priority: false
 
     # Progress checker parameters
+    # PoseProgressChecker: cuenta también el giro. Con SimpleProgressChecker (0.5 m en
+    # 10 s) los giros en el sitio y las llegadas lentas del Graceful abortaban la
+    # navegación (diff real, 14-12-2026); con el árbol sin recuperaciones eso es un fallo.
     progress_checker:
-      plugin: "nav2_controller::SimpleProgressChecker"
-      required_movement_radius: 0.5
+      plugin: "nav2_controller::PoseProgressChecker"
+      required_movement_radius: 0.1
+      required_movement_angle: 0.2
       movement_time_allowance: 10.0
     # Goal checker parameters
     precise_goal_checker:
@@ -106,20 +113,43 @@ controller_server:
       xy_goal_tolerance: 0.35 #0.25
       yaw_goal_tolerance: 0.5 #0.25
     FollowPath:
-      # RotationShimController con el MPPI dentro en los tres robots:
-      #  - diff/skid: gira en el sitio para encarar la ruta al empezar y hace el giro final;
-      #  - omni: solo el giro final (puede desplazarse en cualquier dirección sin girar antes).
-      # Lo decide uvot_nav2_params.py (ROBOTS: shim, shim_ang).
+      # Controlador por robot (uvot_nav2_params.py, ROBOTS["controlador"]; se cambia
+      # con el argumento controller del launch):
+      #  - diff/skid: Graceful Controller (llegada precisa a la pose, giros inicial y
+      #    final propios);
+      #  - omni: MPPI directamente, también para la orientación final.
+      #  - controller:=mppi en diff/skid: RotationShimController con el MPPI dentro.
       plugin: "__FOLLOWPATH_PLUGIN__"
       # --- Rotation Shim (solo se usan si plugin es el shim) ---
       primary_controller: "nav2_mppi_controller::MPPIController"
-      angular_dist_threshold: __SHIM_ANG__   # diff/skid 0.785: gira en el sitio si la ruta se desvía > 45°; omni 3.2: nunca (solo giro final)
+      angular_dist_threshold: __SHIM_ANG__   # 0.785: gira en el sitio si la ruta se desvía > 45°
       forward_sampling_distance: 0.5
       rotate_to_heading_angular_vel: __WZ_MAX__
       max_angular_accel: __AZ_MAX__
       simulate_ahead_time: 1.0
       rotate_to_goal_heading: true         # giro final en el sitio al entrar en la tolerancia xy
-      # --- MPPI (controlador principal) ---
+      # --- Graceful Controller (diff/skid por defecto; argumento controller del launch) ---
+      # Nombres de Nav2 Jazzy (comprobados con ros2 param list en el robot)
+      min_lookahead: 0.25
+      max_lookahead: 0.6
+      max_robot_pose_search_dist: 3.0
+      k_phi: 2.0
+      k_delta: 1.0
+      beta: 0.4
+      lambda: 2.0
+      v_linear_min: 0.05                   # no bajar de lo que el motor ejecuta (zona muerta)
+      v_linear_max: __VX_MAX__
+      v_angular_max: __WZ_MAX__
+      v_angular_min_in_place: 0.25         # giro en el sitio mínimo que el skid ejecuta bien
+      slowdown_radius: 0.8                 # m; con 1.5 (por defecto) frena casi todo el tramo de 2 m
+      initial_rotation: true
+      initial_rotation_tolerance: 0.75
+      prefer_final_rotation: true
+      rotation_scaling_factor: 0.5
+      allow_backward: false
+      in_place_collision_tolerance: 0.1
+      use_collision_detection: true
+      # --- MPPI (controlador principal; omni, o dentro del shim) ---
       time_steps: 20               # 20 x 0.1 = 2 s de horizonte (antes 15 x 0.05 = 0.75 s)
       model_dt: 0.1 #0.05
       batch_size: 500 #1000        # subir a 2000 si la CPU va sobrada
@@ -259,7 +289,10 @@ global_costmap:
       global_frame: __GLOBAL_FRAME__
       robot_base_frame: __ROBOT_NS__/base_footprint
       footprint: "__FOOTPRINT__"
-      resolution: 0.05
+      # 0.02 sin mapa, 0.05 con mapa (la del mapa). El Graceful da el objetivo por
+      # alcanzado al rebasar el penúltimo punto de la ruta (NavFn pone uno por celda):
+      # con 0.05 se paraba a 3-4 cm y el goal checker (3 cm) no lo aceptaba
+      resolution: __GLOBAL_RES__
       track_unknown_space: true
       rolling_window: __GLOBAL_ROLLING__    # true sin mapa (fases 1 y 2)
       width: 10
