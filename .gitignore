@@ -26,5 +26,14 @@ Thumbs.db
 # PlatformIO
 .pio/
 uvot_bringup/scripts/
+
 uvot_navigation/maps/dep_[1-4].*
-uvot_navigation/maps/dep_[1-4].*
+
+# Batería de pruebas y datos (no se publican)
+mppi_ajuste.py
+trajectory_test.py
+bateria.sh
+plot_trayectorias.py
+*.csv
+*.mcap
+
