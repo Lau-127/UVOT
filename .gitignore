@@ -26,3 +26,4 @@ Thumbs.db
 # PlatformIO
 .pio/
 uvot_bringup/scripts/
+uvot_navigation/maps/dep_[1-4].*
